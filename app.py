@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -23,6 +23,7 @@ from backend.ship_flow import ShipmentFlow
 from backend.store import SaltbrineStore, get_store, set_store
 from backend.chronicle import ChronicleService
 from backend.tide_flow import TideLedgerFlow
+from backend.f15_interlock import InterlockService
 
 ROOT = Path(__file__).resolve().parent
 FRONTEND = ROOT / "frontend"
@@ -39,6 +40,7 @@ mound_flow = SaltMoundFlow()
 ship_flow = ShipmentFlow()
 resource_mutex = ResourceMutex()
 chronicle = ChronicleService()
+f15_interlock = InterlockService()
 
 
 def policy_to_http(exc: PolicyViolation) -> HTTPException:
@@ -120,6 +122,42 @@ class ShipBody(BaseModel):
     mound_id: int
     ship_ton: float
     consignee: str
+
+
+class F15ScenarioBody(BaseModel):
+    pool_code: str = "ZF-F15-01"
+    stacked_ton: float = 10.0
+    seed_ship_ton: float = 2.0
+    incident: bool = True
+
+
+class F15HandoverBody(BaseModel):
+    seal_id: int
+    reset_at: str
+    shift: str = "联锁检修甲班"
+    recorder_name: str = ""
+
+
+class F15PlaqueSignBody(BaseModel):
+    seal_id: int
+    sign_name: str
+    sign_emp_no: str
+
+
+class F15StampBody(BaseModel):
+    stamp_no: str
+    ship_code: str
+    seal_id: Optional[int] = None
+
+
+class F15RevokeBody(BaseModel):
+    seal_id: int
+    reason: str = ""
+
+
+class F15SlipSignBody(BaseModel):
+    desk: str
+    signer_name: str
 
 
 class RefractConnectBody(BaseModel):
@@ -346,6 +384,151 @@ def ship_dispatch(body: ShipBody, ticket: SessionTicket = Depends(require_writer
     except PolicyViolation as e:
         raise policy_to_http(e) from e
     return {"item": row}
+
+
+# ---------------------------------------------------------------------------
+# saltbrine-15 · 封存撤回与发运联锁（口径甲）
+# ---------------------------------------------------------------------------
+
+
+@app.post("/api/f15/scenario")
+def f15_scenario(body: F15ScenarioBody, ticket: SessionTicket = Depends(require_writer)):
+    try:
+        item = f15_interlock.provision_scenario(
+            ticket.operator,
+            pool_code=body.pool_code,
+            stacked_ton=body.stacked_ton,
+            seed_ship_ton=body.seed_ship_ton,
+            incident=body.incident,
+        )
+    except PolicyViolation as e:
+        raise policy_to_http(e) from e
+    return {"item": item}
+
+
+@app.get("/api/f15/interlock/{seal_id}")
+def f15_interlock_detail(seal_id: int, _: SessionTicket = Depends(require_reader)):
+    try:
+        return {"item": f15_interlock.evaluate(seal_id)}
+    except PolicyViolation as e:
+        raise policy_to_http(e) from e
+
+
+@app.get("/api/f15/light")
+def f15_light(_: SessionTicket = Depends(require_reader)):
+    return f15_interlock.light_overview()
+
+
+@app.get("/api/f15/ship-gate/{mound_id}")
+def f15_ship_gate(mound_id: int, _: SessionTicket = Depends(require_reader)):
+    try:
+        return {"item": f15_interlock.ship_gate_for_mound(mound_id)}
+    except PolicyViolation as e:
+        raise policy_to_http(e) from e
+
+
+@app.post("/api/f15/handover")
+def f15_handover(body: F15HandoverBody, ticket: SessionTicket = Depends(require_writer)):
+    try:
+        item = f15_interlock.record_handover(
+            ticket.operator, body.seal_id, body.reset_at,
+            shift=body.shift, recorder_name=body.recorder_name,
+        )
+    except PolicyViolation as e:
+        raise policy_to_http(e) from e
+    return {"item": item}
+
+
+@app.post("/api/f15/plaque/sign")
+def f15_plaque_sign(body: F15PlaqueSignBody, ticket: SessionTicket = Depends(require_writer)):
+    try:
+        item = f15_interlock.sign_plaque(
+            ticket.operator, body.seal_id, body.sign_name, body.sign_emp_no
+        )
+    except PolicyViolation as e:
+        raise policy_to_http(e) from e
+    return {"item": item}
+
+
+@app.post("/api/f15/clearance/stamp")
+def f15_clearance_stamp(body: F15StampBody, ticket: SessionTicket = Depends(require_writer)):
+    try:
+        item = f15_interlock.stamp_clearance(
+            ticket.operator, body.stamp_no, body.ship_code, seal_id=body.seal_id
+        )
+    except PolicyViolation as e:
+        raise policy_to_http(e) from e
+    return {"item": item}
+
+
+@app.post("/api/f15/revoke")
+def f15_revoke(body: F15RevokeBody, ticket: SessionTicket = Depends(require_writer)):
+    try:
+        item = seal_flow.revoke_with_interlock(
+            ticket.operator, body.seal_id, body.reason
+        )
+    except PolicyViolation as e:
+        raise policy_to_http(e) from e
+    return {"item": item}
+
+
+@app.get("/api/f15/rejections")
+def f15_rejections(seal_id: Optional[int] = None,
+                   _: SessionTicket = Depends(require_reader)):
+    return {"items": f15_interlock.list_slips(seal_id)}
+
+
+@app.get("/api/f15/rejections/{slip_id}")
+def f15_rejection_detail(slip_id: int, _: SessionTicket = Depends(require_reader)):
+    slip = f15_interlock.get_slip(slip_id)
+    if not slip:
+        raise HTTPException(status_code=404, detail="半撤拒条不存在")
+    return {"item": slip}
+
+
+@app.post("/api/f15/rejections/{slip_id}/sign")
+def f15_rejection_sign(slip_id: int, body: F15SlipSignBody,
+                       ticket: SessionTicket = Depends(require_writer)):
+    try:
+        item = f15_interlock.sign_slip(
+            ticket.operator, slip_id, body.desk, body.signer_name
+        )
+    except PolicyViolation as e:
+        raise policy_to_http(e) from e
+    return {"item": item}
+
+
+@app.get("/api/f15/rejections/{slip_id}/print")
+def f15_rejection_print(slip_id: int, _: SessionTicket = Depends(require_reader)):
+    slip = f15_interlock.get_slip(slip_id)
+    if not slip:
+        raise HTTPException(status_code=404, detail="半撤拒条不存在")
+    return HTMLResponse(f15_interlock.render_print_html(slip))
+
+
+@app.get("/api/f15/boxes")
+def f15_boxes(seal_id: Optional[int] = None, _: SessionTicket = Depends(require_reader)):
+    return {"items": f15_interlock.list_boxes(seal_id)}
+
+
+@app.get("/api/f15/card-traces")
+def f15_card_traces(seal_id: Optional[int] = None, card_key: Optional[str] = None,
+                     _: SessionTicket = Depends(require_reader)):
+    return {"items": f15_interlock.list_traces(seal_id=seal_id, card_key=card_key)}
+
+
+@app.get("/api/f15/workflow/{seal_id}")
+def f15_workflow(seal_id: int, _: SessionTicket = Depends(require_reader)):
+    checks = chronicle.f15_completion(seal_id)
+    gate = f15_interlock.evaluate(seal_id)
+    complete = (
+        all(checks.values())
+        and gate["plaque_complete"]
+        and gate["reset_confirmed"]
+        and gate["clearance_complete"]
+    )
+    return {"item": {"seal_id": seal_id, "complete": complete,
+                     "checks": checks, "gate_light": gate["light"]}}
 
 
 @app.get("/api/stubs/refract/status")

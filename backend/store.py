@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-_SCHEMA_VERSION = 3
+_SCHEMA_VERSION = 4
 _THREAD_LOCAL = threading.local()
 
 DEFAULT_DB_ENV = "SALTBRINE_DB"
@@ -198,6 +198,141 @@ class SaltbrineStore:
                 );
                 """
             )
+        if from_ver < 4:
+            # saltbrine-15：封存撤回与发运联锁（口径甲）落库边界。
+            # 扩展 sb_brine_seal 正式状态机：sealed -> revoked（同事务原子改口）。
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS sb_f15_plaque (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    plaque_code TEXT NOT NULL UNIQUE,
+                    seal_id INTEGER NOT NULL UNIQUE,
+                    card_key TEXT NOT NULL,
+                    shift TEXT NOT NULL DEFAULT '联锁检修班',
+                    maintain_reset_at TEXT,
+                    reset_recorded_by TEXT NOT NULL DEFAULT '',
+                    handover_at TEXT,
+                    sign_name TEXT NOT NULL DEFAULT '',
+                    sign_emp_no TEXT NOT NULL DEFAULT '',
+                    signed_at TEXT,
+                    complete INTEGER NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT 'unsigned'
+                        CHECK(status IN ('unsigned','incomplete','signed')),
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY(seal_id) REFERENCES sb_brine_seal(id)
+                );
+                CREATE TABLE IF NOT EXISTS sb_f15_clearance_stamp (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    stamp_no TEXT NOT NULL UNIQUE,
+                    ship_code TEXT NOT NULL UNIQUE,
+                    shipment_id INTEGER,
+                    mound_id INTEGER NOT NULL,
+                    seal_id INTEGER NOT NULL,
+                    stamped_at TEXT NOT NULL,
+                    actor TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY(seal_id) REFERENCES sb_brine_seal(id),
+                    FOREIGN KEY(shipment_id) REFERENCES sb_shipment(id)
+                );
+                CREATE TABLE IF NOT EXISTS sb_f15_revoke_slip (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    slip_code TEXT NOT NULL UNIQUE,
+                    seal_id INTEGER NOT NULL,
+                    card_key TEXT NOT NULL,
+                    reason_code TEXT NOT NULL,
+                    reason_message TEXT NOT NULL,
+                    snapshot_json TEXT NOT NULL DEFAULT '{}',
+                    copies_json TEXT NOT NULL DEFAULT '[]',
+                    created_at TEXT NOT NULL,
+                    printed_at TEXT,
+                    ship_desk_signer TEXT NOT NULL DEFAULT '',
+                    ship_desk_signed_at TEXT,
+                    seal_desk_signer TEXT NOT NULL DEFAULT '',
+                    seal_desk_signed_at TEXT,
+                    status TEXT NOT NULL DEFAULT 'await_dual_sign'
+                        CHECK(status IN ('await_dual_sign','ship_signed','seal_signed','closed')),
+                    closed_at TEXT,
+                    FOREIGN KEY(seal_id) REFERENCES sb_brine_seal(id)
+                );
+                CREATE TABLE IF NOT EXISTS sb_f15_card_trace (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    card_key TEXT NOT NULL,
+                    seal_id INTEGER,
+                    mound_id INTEGER,
+                    side TEXT NOT NULL CHECK(side IN ('revoke','ship')),
+                    actor TEXT NOT NULL,
+                    holder TEXT NOT NULL DEFAULT '',
+                    outcome TEXT NOT NULL
+                        CHECK(outcome IN ('acquired','blocked','rejected','committed','released')),
+                    detail_json TEXT NOT NULL DEFAULT '{}',
+                    event_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_f15_trace_card
+                    ON sb_f15_card_trace(card_key, id);
+                CREATE INDEX IF NOT EXISTS idx_f15_slip_seal
+                    ON sb_f15_revoke_slip(seal_id);
+                CREATE INDEX IF NOT EXISTS idx_f15_stamp_seal
+                    ON sb_f15_clearance_stamp(seal_id);
+                CREATE TABLE IF NOT EXISTS sb_f15_seal_revoke (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    revoke_code TEXT NOT NULL UNIQUE,
+                    seal_id INTEGER NOT NULL UNIQUE,
+                    card_key TEXT NOT NULL,
+                    plaque_id INTEGER,
+                    plaque_code TEXT NOT NULL DEFAULT '',
+                    sign_name TEXT NOT NULL DEFAULT '',
+                    sign_emp_no TEXT NOT NULL DEFAULT '',
+                    signed_at TEXT,
+                    reset_at TEXT,
+                    stamp_nos_json TEXT NOT NULL DEFAULT '[]',
+                    reason TEXT NOT NULL DEFAULT '',
+                    revoked_at TEXT NOT NULL,
+                    actor_username TEXT NOT NULL,
+                    actor_name TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY(seal_id) REFERENCES sb_brine_seal(id)
+                );
+                CREATE TABLE IF NOT EXISTS sb_f15_revoke_box (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    box_code TEXT NOT NULL UNIQUE,
+                    seal_id INTEGER NOT NULL,
+                    mound_id INTEGER,
+                    status TEXT NOT NULL DEFAULT 'shadow'
+                        CHECK(status IN ('shadow','promoted','void')),
+                    promoted INTEGER NOT NULL DEFAULT 0,
+                    note TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY(seal_id) REFERENCES sb_brine_seal(id)
+                );
+                """)
+            # 扩展封存正式态 CHECK：sealed/void 之外增加 revoked（撤回正式态）。
+            seal_cols = [
+                r[1] for r in conn.execute("PRAGMA table_info(sb_brine_seal)").fetchall()
+            ]
+            if "status" in seal_cols:
+                conn.executescript(
+                    """
+                    CREATE TABLE sb_brine_seal_v4 (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        seal_code TEXT NOT NULL UNIQUE,
+                        evap_reading_id INTEGER NOT NULL,
+                        sealed_at TEXT NOT NULL,
+                        sealed_brix REAL NOT NULL,
+                        witness TEXT NOT NULL,
+                        status TEXT NOT NULL DEFAULT 'sealed'
+                            CHECK(status IN ('sealed','void','revoked')),
+                        FOREIGN KEY(evap_reading_id) REFERENCES sb_evap_reading(id)
+                    );
+                    INSERT INTO sb_brine_seal_v4(
+                        id, seal_code, evap_reading_id, sealed_at, sealed_brix, witness, status
+                    )
+                    SELECT id, seal_code, evap_reading_id, sealed_at, sealed_brix, witness, status
+                    FROM sb_brine_seal;
+                    DROP TABLE sb_brine_seal;
+                    ALTER TABLE sb_brine_seal_v4 RENAME TO sb_brine_seal;
+                    CREATE INDEX idx_seal_evap ON sb_brine_seal(evap_reading_id);
+                    """
+                )
         conn.execute(
             "INSERT OR REPLACE INTO sb_meta(key, value) VALUES('schema_version', ?)",
             (str(_SCHEMA_VERSION),),

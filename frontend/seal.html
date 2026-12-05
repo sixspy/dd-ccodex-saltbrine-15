@@ -12,6 +12,75 @@
       <h1 class="sb-page-title">卤度快照封存</h1>
       <p class="sb-subtitle"><span class="sb-badge sb-badge-warn">不变量</span> 未封存卤度快照禁止出正式分级证。</p>
       <div id="sb-seal-alert" class="sb-alert sb-hidden"></div>
+
+      <section class="sb-card sb-f15-panel" id="sb-f15-panel" aria-label="saltbrine-15 撤运联锁">
+        <h2 style="margin-top:0;color:var(--sb-ocean)">saltbrine-15 · 封存撤回与发运联锁（口径甲：同事务联锁禁半撤）</h2>
+        <div id="sb-f15-gate" class="sb-gate sb-gate-gray" data-sb-write-gate="seal" aria-live="polite">
+          <span id="sb-f15-light" class="sb-light sb-light-gray" data-sb-light="none" aria-hidden="true"></span>
+          <span id="sb-f15-light-text">输入封存快照ID并查询联锁状态</span>
+          <span class="sb-f15-source">灯色与铜牌落款状态同源 · backend.f15_interlock.evaluate</span>
+        </div>
+        <div class="sb-f15-query-row">
+          <div class="sb-field" style="margin:0;min-width:220px">
+            <label>封存快照ID</label>
+            <input id="sb-f15-seal-id" type="number" placeholder="例如 1" />
+          </div>
+          <button type="button" class="sb-btn sb-btn-secondary" id="sb-f15-query-btn">查询联锁状态</button>
+        </div>
+        <div id="sb-f15-detail" class="sb-f15-detail"></div>
+
+        <div id="sb-f15-write-zone">
+          <div class="sb-split">
+            <form id="sb-f15-handover-form" class="sb-form sb-f15-form">
+              <h3>① 检修班交接 · 抄录联锁复位时刻</h3>
+              <div class="sb-field"><label>检修班</label><input name="shift" value="联锁检修甲班" /></div>
+              <div class="sb-field"><label>联锁复位时刻（ISO，如 2026-12-05T01:30:00Z）</label><input name="reset_at" placeholder="2026-12-05T01:30:00Z" required /></div>
+              <div class="sb-field"><label>抄录人姓名</label><input name="recorder_name" placeholder="检修班·雷砧" /></div>
+              <button type="submit" class="sb-btn sb-btn-secondary">交接并抄录复位时刻</button>
+            </form>
+
+            <form id="sb-f15-sign-form" class="sb-form sb-f15-form">
+              <h3>② 联锁检修铜牌 · 重新落款（姓名+工号）</h3>
+              <div class="sb-field"><label>落款姓名</label><input name="sign_name" placeholder="铜牌落款·沈砚" required /></div>
+              <div class="sb-field"><label>工号（缺工号联锁保持断开）</label><input name="sign_emp_no" placeholder="EMP-F15-07" required /></div>
+              <button type="submit" class="sb-btn">铜牌重新落款</button>
+            </form>
+
+            <form id="sb-f15-stamp-form" class="sb-form sb-f15-form">
+              <h3>③ 发运清账 · 红章号与发运单号同窗</h3>
+              <div class="sb-field"><label>清账红章号</label><input name="stamp_no" placeholder="HZ-RED-F15-0001" required /></div>
+              <div class="sb-field"><label>发运单号</label><input name="ship_code" placeholder="SHIP-XXXX" required /></div>
+              <button type="submit" class="sb-btn">盖清账红章</button>
+            </form>
+
+            <div class="sb-f15-revoke-box">
+              <h3>④ 合规后撤回封存（同事务原子改口）</h3>
+              <p class="sb-footnote" style="margin-top:0">任一联锁要素缺失即失败，封存正式态零改，并生成双席半撤拒条。</p>
+              <button type="button" class="sb-btn sb-btn-danger" id="sb-f15-revoke-btn">执行封存撤回（甲口径）</button>
+            </div>
+          </div>
+        </div>
+
+        <h3 style="color:var(--sb-ocean);margin-top:1.25rem">半撤拒条（发运席 / 封存席各一份，双席签收缺一不算完成）</h3>
+        <div class="sb-table-wrap">
+          <table class="sb-table">
+            <thead>
+              <tr>
+                <th>拒条编号</th><th>拒因</th><th>状态</th>
+                <th>发运席签收</th><th>封存席签收</th><th>打印/签收</th>
+              </tr>
+            </thead>
+            <tbody id="sb-f15-slip-tbody"></tbody>
+          </table>
+        </div>
+        <div id="sb-f15-slip-sign-bar" class="sb-f15-sign-bar sb-hidden">
+          <input id="sb-f15-slip-signer" placeholder="签收人姓名" />
+          <button type="button" class="sb-btn sb-btn-secondary" id="sb-f15-slip-sign-ship">发运席签收</button>
+          <button type="button" class="sb-btn sb-btn-secondary" id="sb-f15-slip-sign-seal">封存席签收</button>
+          <span id="sb-f15-slip-current" class="sb-footnote"></span>
+        </div>
+      </section>
+
       <h2 style="font-size:1.05rem;color:var(--sb-ocean)">已封存</h2>
       <div class="sb-table-wrap">
         <table class="sb-table">

@@ -79,3 +79,52 @@ class ChronicleService(StoreBindingMixin):
         )
         mound["shipments"] = ships
         return mound
+
+    # ------------------------------------------------------------------
+    # saltbrine-15 · 编年审计：铜牌落款时刻 / 复位时刻 / 清账红章号
+    # 缺一不得收工。
+    # ------------------------------------------------------------------
+
+    def f15_timeline(self, seal_id: Optional[int] = None, limit: int = 100) -> List[Dict[str, Any]]:
+        rows = self.store.fetch_all(
+            """
+            SELECT id, action, entity, entity_id, actor, detail_json, logged_at
+            FROM sb_audit_trail
+            WHERE action LIKE 'f15_%'
+            ORDER BY id ASC LIMIT ?
+            """,
+            (limit,),
+        )
+        items: List[Dict[str, Any]] = []
+        for row in rows:
+            try:
+                detail = json.loads(row.pop("detail_json", "{}"))
+            except json.JSONDecodeError:
+                detail = {}
+            if seal_id is not None and detail.get("seal_id") != seal_id:
+                continue
+            items.append({**row, "detail": detail})
+        return items
+
+    def f15_completion(self, seal_id: int) -> Dict[str, bool]:
+        """收工核验：复位抄录、落款姓名+工号+时刻、红章号+发运单号、撤回 commit。"""
+        timeline = self.f15_timeline(seal_id)
+        actions = {item["action"]: item["detail"] for item in timeline}
+
+        handover = actions.get("f15_handover_reset") or {}
+        sign = actions.get("f15_plaque_sign") or {}
+        stamps = [
+            item["detail"] for item in timeline
+            if item["action"] == "f15_clearance_stamp"
+        ]
+        revoked = "f15_revoke_committed" in actions
+        return {
+            "reset_recorded": bool(handover.get("reset_at")),
+            "chronicle_sign_time": bool(sign.get("signed_at")),
+            "plaque_name_and_emp_no": bool(sign.get("sign_name") and sign.get("sign_emp_no")),
+            "chronicle_stamp_no": bool(
+                any(d.get("stamp_no") and d.get("ship_code") for d in stamps)
+            ),
+            "clearance_pairs_complete": bool(stamps),
+            "revoke_committed": revoked,
+        }

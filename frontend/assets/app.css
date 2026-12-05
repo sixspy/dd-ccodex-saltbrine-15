@@ -318,3 +318,193 @@ table.sb-table {
   color: var(--sb-muted);
   margin-top: 1.5rem;
 }
+
+/* ------------------------------------------------------------------
+   saltbrine-15 · 撤运联锁灯色 / 灰写口 / f15 面板
+   灯色只允许由同源状态包驱动；绿=闭合可写，红=断开/串色，灰=未挂/待清账。
+------------------------------------------------------------------ */
+.sb-light {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid rgba(0, 0, 0, 0.25);
+  vertical-align: middle;
+  flex: 0 0 auto;
+}
+
+.sb-light-green {
+  background: #2e7d32;
+  box-shadow: 0 0 6px rgba(46, 125, 50, 0.65);
+}
+
+.sb-light-red {
+  background: #c62828;
+  box-shadow: 0 0 8px rgba(198, 40, 40, 0.7);
+}
+
+.sb-light-gray {
+  background: #9aa0a6;
+}
+
+.sb-gate {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  flex-wrap: wrap;
+  padding: 0.7rem 0.9rem;
+  border-radius: var(--sb-radius);
+  border: 1px solid var(--sb-border);
+  font-size: 0.92rem;
+  margin-bottom: 1rem;
+  background: var(--sb-salt-white);
+}
+
+.sb-gate-green {
+  background: #e4f0e8;
+  border-color: #9bc4a8;
+  color: #1e5631;
+}
+
+.sb-gate-red {
+  background: #fde8e4;
+  border-color: #e8a99a;
+  color: #8a2f1c;
+  font-weight: 600;
+}
+
+.sb-gate-gray {
+  background: #efeee9;
+  border-color: #c8c0b2;
+  color: #5c574f;
+}
+
+.sb-gate-refresh {
+  margin-left: auto;
+  padding: 0.3rem 0.7rem;
+  font-size: 0.82rem;
+}
+
+.sb-gate .sb-f15-source {
+  width: 100%;
+  font-size: 0.74rem;
+  color: var(--sb-muted);
+}
+
+.sb-btn:disabled,
+button.sb-btn:disabled {
+  background: #b6b0a4;
+  color: #f4f1ea;
+  cursor: not-allowed;
+  box-shadow: none;
+  opacity: 0.85;
+}
+
+form.sb-write-locked .sb-field input {
+  background: #ece7dc;
+  color: #8a8378;
+}
+
+.sb-index-light-line {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  font-size: 1.1rem;
+}
+
+.sb-index-light-line .sb-light {
+  width: 20px;
+  height: 20px;
+}
+
+.sb-f15-panel {
+  margin-bottom: 1.5rem;
+}
+
+.sb-f15-query-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 0.75rem;
+  margin: 0.8rem 0;
+  flex-wrap: wrap;
+}
+
+.sb-f15-detail {
+  margin: 0.6rem 0 1rem;
+}
+
+.sb-f15-dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 0.35rem 1.2rem;
+  margin: 0;
+}
+
+.sb-f15-dl dt {
+  font-size: 0.78rem;
+  color: var(--sb-muted);
+  display: inline;
+}
+
+.sb-f15-dl dd {
+  margin: 0 0 0.35rem;
+  font-size: 0.9rem;
+  color: var(--sb-text);
+  display: inline;
+}
+
+.sb-f15-dl > * {
+  margin-bottom: 0.25rem;
+}
+
+.sb-f15-form {
+  max-width: none;
+  margin-bottom: 0.5rem;
+}
+
+.sb-f15-revoke-box {
+  border: 1px dashed var(--sb-coral);
+  border-radius: var(--sb-radius);
+  padding: 0.9rem 1rem;
+  background: #fdf3f0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0.6rem;
+}
+
+.sb-f15-sign-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  margin-top: 0.75rem;
+  padding: 0.7rem;
+  background: var(--sb-foam);
+  border: 1px solid var(--sb-border);
+  border-radius: var(--sb-radius);
+}
+
+.sb-f15-sign-bar input {
+  padding: 0.45rem 0.6rem;
+  border: 1px solid var(--sb-border);
+  border-radius: 6px;
+  font-family: inherit;
+  min-width: 200px;
+}
+
+.sb-btn-mini {
+  padding: 0.25rem 0.55rem;
+  font-size: 0.78rem;
+  display: inline-block;
+  text-decoration: none;
+}
+
+@media print {
+  .sb-topbar,
+  .sb-nav,
+  #sb-f15-write-zone,
+  .sb-f15-sign-bar {
+    display: none !important;
+  }
+}

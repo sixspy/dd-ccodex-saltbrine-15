@@ -1,4 +1,4 @@
-services:
+﻿services:
   saltbrine:
     build: .
     ports:
@@ -9,6 +9,12 @@ services:
     volumes:
       - saltbrine_data:/data
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:13140/api/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 15s
 
 volumes:
   saltbrine_data:

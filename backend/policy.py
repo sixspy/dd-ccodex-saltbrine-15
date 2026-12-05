@@ -12,13 +12,17 @@ MIN_STACK_TON = 0.5
 
 
 class PolicyViolation(Exception):
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(self, code: str, message: str, extra: Optional[Dict[str, Any]] = None) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
+        # 额外落库边界负载（例如半撤拒条 slip），随 409 detail 一并返回。
+        self.extra: Dict[str, Any] = extra or {}
 
     def as_dict(self) -> Dict[str, str]:
-        return {"code": self.code, "message": self.message}
+        payload: Dict[str, Any] = {"code": self.code, "message": self.message}
+        payload.update(self.extra)
+        return payload
 
 
 class BrinePolicy(StoreBindingMixin):
@@ -107,3 +111,79 @@ class BrinePolicy(StoreBindingMixin):
             raise PolicyViolation("TIDE_LINK", "关联纳潮账不存在")
         if not pool_code.startswith(tide["pond_code"][:2]):
             raise PolicyViolation("TIDE_LINK", "蒸发池编码与纳潮池区段不匹配")
+
+    # ------------------------------------------------------------------
+    # saltbrine-15 · 封存撤回与发运联锁（口径甲）盐务规则
+    # 规则服务是“无落款半撤策略”的明确拒绝点；灯色/写口态只认
+    # InterlockService.evaluate 这一个同源事实包。
+    # ------------------------------------------------------------------
+
+    def assert_red_stamp_pair(self, stamp_no: str, ship_code: str) -> None:
+        """清账红章号与发运单号必须同窗齐备，缺号写口保持灰态。"""
+        if not (stamp_no or "").strip():
+            raise PolicyViolation(
+                "CLEARANCE_STAMP_NO_MISSING", "清账红章号缺失，发运扣余写口保持灰态"
+            )
+        if not (ship_code or "").strip():
+            raise PolicyViolation(
+                "CLEARANCE_SHIP_NO_MISSING", "发运单号缺失，红章号须与发运单号同窗"
+            )
+
+    def assert_revoke_strategy(self, gate: Dict[str, Any]) -> None:
+        """甲口径：半撤策略任一联锁要素不满足即拒绝，正式封存零改。"""
+        if not gate.get("active"):
+            raise PolicyViolation(
+                "F15_NO_PLAQUE",
+                "该封存未挂联锁检修铜牌，盐务规则拒绝无落款半撤策略",
+            )
+        if not gate.get("plaque_complete"):
+            reasons = gate.get("reasons") or []
+            code = "PLAQUE_EMP_NO_MISSING" if "PLAQUE_EMP_NO_MISSING" in reasons else "PLAQUE_UNSIGNED"
+            if code == "PLAQUE_EMP_NO_MISSING":
+                raise PolicyViolation(
+                    code, "铜牌落款缺工号，联锁保持断开，禁止撤运"
+                )
+            raise PolicyViolation(
+                code, "联锁检修铜牌未重新落款（姓名与工号缺一不可），禁止半撤"
+            )
+        if not gate.get("reset_confirmed"):
+            raise PolicyViolation(
+                "LATCH_RESET_MISSING",
+                "检修班交接未抄录联锁复位时刻，闩回落迟未真复位，禁止撤运",
+            )
+        if not gate.get("clearance_complete"):
+            unstamped = gate.get("unstamped_ship_codes") or []
+            raise PolicyViolation(
+                "CLEARANCE_PENDING",
+                f"发运清账红章未齐（未配对发运单：{', '.join(unstamped) or '无'}），"
+                "半撤未清发运，禁止撤回封存",
+            )
+        if gate.get("seal_status") != "sealed":
+            raise PolicyViolation(
+                "F15_SEAL_NOT_SEALED",
+                f"封存正式态为 {gate.get('seal_status')}，禁止重复撤回",
+            )
+
+    def assert_ship_write_gate(self, gate: Dict[str, Any]) -> None:
+        """发运扣余服务写入门禁：与页面灰写口同源，失败闭合。"""
+        if not gate.get("active"):
+            # 未挂 f15 联锁铜牌的普通链路沿用既有发运规则。
+            return
+        if gate.get("seal_status") == "revoked":
+            raise PolicyViolation(
+                "F15_SEAL_REVOKED", "封存已正式撤回，发运扣余写口关闭"
+            )
+        if not gate.get("plaque_complete"):
+            reasons = gate.get("reasons") or []
+            code = "INTERLOCK_OPEN_EMP_NO" if "PLAQUE_EMP_NO_MISSING" in reasons else "INTERLOCK_OPEN_PLAQUE"
+            raise PolicyViolation(
+                code, "联锁检修铜牌落款不全（姓名/工号），联锁保持断开，禁止扣余"
+            )
+        if not gate.get("reset_confirmed"):
+            raise PolicyViolation(
+                "INTERLOCK_OPEN_RESET", "联锁复位时刻未抄录、闩未真复位，禁止扣余"
+            )
+        if not gate.get("clearance_complete"):
+            raise PolicyViolation(
+                "SHIP_WRITE_GRAY", "清账红章未盖齐，发运扣余页写口保持灰态"
+            )

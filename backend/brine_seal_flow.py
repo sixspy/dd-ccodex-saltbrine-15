@@ -8,6 +8,7 @@ from backend.identity import OperatorProfile
 from backend.policy import BrinePolicy, PolicyViolation
 from backend.bindings import StoreBindingMixin
 from backend.store import SaltbrineStore
+from backend.f15_interlock import InterlockService
 
 
 def _gen_seal_code() -> str:
@@ -103,3 +104,19 @@ class BrineSealFlow(StoreBindingMixin):
             {"reason": reason},
         )
         return self.get_seal(seal_id) or {}
+
+    # ------------------------------------------------------------------
+    # saltbrine-15 · 封存撤回与发运联锁（口径甲）
+    # 卤度封存服务作为撤回主链入口，与发运扣余服务共用 f15 卡位；
+    # 具体同事务裁决见 InterlockService.revoke_seal。
+    # ------------------------------------------------------------------
+
+    def revoke_with_interlock(
+        self, actor: OperatorProfile, seal_id: int, reason: str = ""
+    ) -> Dict[str, Any]:
+        return InterlockService(self.store, policy=self.policy).revoke_seal(
+            actor, seal_id, reason
+        )
+
+    def f15_gate(self, seal_id: int) -> Dict[str, Any]:
+        return InterlockService(self.store, policy=self.policy).evaluate(seal_id)

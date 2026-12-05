@@ -150,6 +150,74 @@
       .join("");
   }
 
+  function escapeHtml(value) {
+    return String(value == null ? "" : value)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  /**
+   * saltbrine-15 发运扣余页写口门控纯函数（可被 Node harness 直接执行）。
+   * 入参 gate 为 /api/f15/ship-gate 或 /api/f15/interlock 的同源事实包。
+   * 规则（口径甲）：灯色与铜牌落款/复位/封存正式态同源；串色立即失败闭合；
+   * 红章未齐（clearance_complete=false）写口灰。active===false 的普通链路不接管。
+   */
+  function shipGateDecision(gate) {
+    const g = gate || {};
+    if (g.active === false) {
+      return {
+        writable: true,
+        light: "none",
+        mismatch: false,
+        disableWrite: false,
+        gated: false,
+        reasonCodes: [],
+      };
+    }
+    const plaqueOk = g.plaque_complete === true;
+    const resetOk = g.reset_confirmed === true;
+    const clearanceOk = g.clearance_complete === true;
+    const sealSealed = g.seal_status === undefined ? true : g.seal_status === "sealed";
+    const derivedLight = plaqueOk && resetOk && sealSealed ? "green" : "red";
+    const serverLight = g.light === "green" ? "green" : "red";
+    const mismatch = !!g.light && g.light !== derivedLight;
+    const writable =
+      !mismatch && serverLight === "green" && plaqueOk && resetOk &&
+      clearanceOk && sealSealed;
+    const reasonCodes = [];
+    if (!plaqueOk) reasonCodes.push("PLAQUE_INCOMPLETE");
+    if (!resetOk) reasonCodes.push("LATCH_RESET_MISSING");
+    if (!clearanceOk) reasonCodes.push("CLEARANCE_PENDING");
+    if (!sealSealed) reasonCodes.push("SEAL_NOT_SEALED");
+    if (mismatch) reasonCodes.push("LIGHT_SOURCE_MISMATCH");
+    return {
+      writable: writable,
+      light: writable ? "green" : "red",
+      mismatch: mismatch,
+      disableWrite: !writable,
+      gated: true,
+      reasonCodes: reasonCodes,
+    };
+  }
+
+  function applyLightDot(el, light) {
+    if (!el) return;
+    const cls =
+      light === "green" ? "sb-light-green" :
+      light === "red" ? "sb-light-red" : "sb-light-gray";
+    el.className = "sb-light " + cls;
+    el.setAttribute("data-sb-light", light || "none");
+  }
+
+  function gateBannerClass(decision) {
+    if (decision.mismatch) return "sb-gate sb-gate-red";
+    if (decision.writable) return "sb-gate sb-gate-green";
+    return "sb-gate sb-gate-gray";
+  }
+
   async function pageIndex() {
     requireAuth();
     mountTopbar("index");
@@ -167,6 +235,20 @@
       { key: "ship_ton", format: formatTon },
       { key: "shipped_at" },
     ]);
+    // saltbrine-15：盐田首页只核联锁灯色（与铜牌落款状态同源），不代通读双侧。
+    try {
+      const light = await api("/api/f15/light");
+      applyLightDot(document.getElementById("sb-index-light"), light.light);
+      const txt = document.getElementById("sb-index-light-text");
+      if (txt) {
+        txt.textContent =
+          light.light === "green" ? "联锁闭合 · 铜牌落款齐备" :
+          light.light === "red" ? "联锁断开/串色 · 立即红" :
+          "未挂联锁铜牌";
+      }
+    } catch (_e) {
+      applyLightDot(document.getElementById("sb-index-light"), "none");
+    }
   }
 
   async function pageLogin() {
@@ -331,6 +413,261 @@
         });
       });
     }
+    initF15Panel();
+  }
+
+  // ------------------------------------------------------------------
+  // saltbrine-15 · 卤度封存页联锁控制台（口径甲）
+  // ------------------------------------------------------------------
+  let f15CurrentSealId = null;
+  let f15CurrentSlipId = null;
+
+  function renderF15Light(gate) {
+    const dot = document.getElementById("sb-f15-light");
+    const text = document.getElementById("sb-f15-light-text");
+    const banner = document.getElementById("sb-f15-gate");
+    if (!gate) {
+      applyLightDot(dot, "none");
+      if (text) text.textContent = "未查询联锁状态";
+      return;
+    }
+    applyLightDot(dot, gate.light);
+    if (banner) {
+      banner.className =
+        "sb-gate " +
+        (gate.light === "green" ? "sb-gate-green" : gate.active ? "sb-gate-red" : "sb-gate-gray");
+    }
+    if (text) {
+      text.textContent =
+        gate.light === "green"
+          ? "联锁灯绿：铜牌姓名+工号落款、复位时刻、清账红章均齐备"
+          : gate.active
+            ? "联锁灯红：" + (gate.block ? gate.block.code + " " + gate.block.message : (gate.reasons || []).join(","))
+            : "该封存未挂联锁检修铜牌";
+    }
+    const detail = document.getElementById("sb-f15-detail");
+    if (detail) {
+      const plaque = gate.plaque || {};
+      const rows = [
+        ["铜牌编号", plaque.plaque_code || "—"],
+        ["落款姓名", gate.sign_name || "（未落款）"],
+        ["落款工号", gate.sign_emp_no || "（缺工号联锁断开）"],
+        ["落款时刻", gate.signed_at || "—"],
+        ["复位时刻", gate.reset_at || "（交接未抄录）"],
+        ["清账", gate.clearance_stamped + "/" + gate.clearance_total + " 单已配对红章"],
+        ["未清发运单", (gate.unstamped_ship_codes || []).join("、") || "无"],
+        ["封存正式态", gate.seal_status],
+      ];
+      detail.innerHTML =
+        '<dl class="sb-f15-dl">' +
+        rows
+          .map(function (r) {
+            return (
+              "<dt>" + escapeHtml(r[0]) + "</dt><dd>" + escapeHtml(r[1]) + "</dd>"
+            );
+          })
+          .join("") +
+        "</dl>";
+    }
+  }
+
+  async function loadF15Slips(sealId) {
+    const tb = document.getElementById("sb-f15-slip-tbody");
+    if (!tb) return;
+    const res = await api("/api/f15/rejections?seal_id=" + encodeURIComponent(sealId));
+    const rows = res.items || [];
+    if (!rows.length) {
+      tb.innerHTML = '<tr><td colspan="6">暂无半撤拒条</td></tr>';
+      return;
+    }
+    tb.innerHTML = rows
+      .map(function (s) {
+        const printUrl = "/api/f15/rejections/" + s.id + "/print";
+        return (
+          "<tr><td>" + escapeHtml(s.slip_code) +
+          '</td><td><span class="sb-badge sb-badge-warn">' + escapeHtml(s.reason_code) +
+          "</span> " + escapeHtml(s.reason_message) +
+          "</td><td>" + escapeHtml(s.status) + (s.closed ? "（双席齐）" : "（待双签）") +
+          "</td><td>" + escapeHtml(s.ship_desk_signer || "—") +
+          "</td><td>" + escapeHtml(s.seal_desk_signer || "—") +
+          '</td><td><a class="sb-btn sb-btn-secondary sb-btn-mini" target="_blank" rel="noopener" href="' +
+          printUrl + '">打印双席拒条</a> ' +
+          '<button type="button" class="sb-btn sb-btn-mini" data-slip-sign="' + s.id +
+          '">双席签收</button></td></tr>'
+        );
+      })
+      .join("");
+    tb.querySelectorAll("[data-slip-sign]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        f15CurrentSlipId = parseInt(btn.getAttribute("data-slip-sign"), 10);
+        const bar = document.getElementById("sb-f15-slip-sign-bar");
+        bar.classList.remove("sb-hidden");
+        const current = document.getElementById("sb-f15-slip-current");
+        const slip = rows.filter(function (r) { return r.id === f15CurrentSlipId; })[0];
+        if (current) current.textContent = "当前拒条：" + (slip ? slip.slip_code : f15CurrentSlipId);
+        document.getElementById("sb-f15-slip-signer").focus();
+      });
+    });
+  }
+
+  function initF15Panel() {
+    const idInput = document.getElementById("sb-f15-seal-id");
+    if (!idInput) return;
+    const panel = document.getElementById("sb-f15-panel");
+    // 静态面板控件只绑定一次；pageSeal 重入（封存/撤回后刷新）不得叠加监听器。
+    if (panel && panel.dataset.f15Bound === "1") return;
+    if (panel) panel.dataset.f15Bound = "1";
+    const user = getUser();
+    const writeZone = document.getElementById("sb-f15-write-zone");
+    if (writeZone && user.role !== "writer") writeZone.classList.add("sb-hidden");
+
+    async function queryGate() {
+      const id = parseInt(idInput.value, 10);
+      if (!Number.isFinite(id)) {
+        showAlert("sb-seal-alert", "请填写封存快照ID", true);
+        return;
+      }
+      f15CurrentSealId = id;
+      try {
+        const g = await api("/api/f15/interlock/" + id);
+        renderF15Light(g.item);
+        await loadF15Slips(id);
+      } catch (err) {
+        showAlert("sb-seal-alert", err.message, true);
+      }
+    }
+
+    const queryBtn = document.getElementById("sb-f15-query-btn");
+    if (queryBtn) queryBtn.addEventListener("click", queryGate);
+
+    function sealIdFromForm(form) {
+      const raw = idInput.value || (form && form.elements.seal_id && form.elements.seal_id.value) || "";
+      return parseInt(raw, 10);
+    }
+
+    function bindForm(formId, buildBody, okMessage) {
+      const form = document.getElementById(formId);
+      if (!form || user.role !== "writer") return;
+      form.addEventListener("submit", async function (ev) {
+        ev.preventDefault();
+        const sealId = sealIdFromForm(form);
+        if (!Number.isFinite(sealId)) {
+          showAlert("sb-seal-alert", "请先在顶部填写封存快照ID", true);
+          return;
+        }
+        try {
+          await api(form.dataset.f15Endpoint, {
+            method: "POST",
+            body: Object.assign({ seal_id: sealId }, buildBody(new FormData(form))),
+          });
+          showAlert("sb-seal-alert", okMessage, false);
+          await queryGate();
+        } catch (err) {
+          showAlert("sb-seal-alert", err.message, true);
+          await queryGate();
+        }
+      });
+    }
+
+    const handoverForm = document.getElementById("sb-f15-handover-form");
+    if (handoverForm) handoverForm.dataset.f15Endpoint = "/api/f15/handover";
+    bindForm(
+      "sb-f15-handover-form",
+      function (fd) {
+        return {
+          shift: fd.get("shift") || "联锁检修甲班",
+          reset_at: fd.get("reset_at") || "",
+          recorder_name: fd.get("recorder_name") || "",
+        };
+      },
+      "检修交接复位时刻已抄录入编年",
+    );
+
+    const signForm = document.getElementById("sb-f15-sign-form");
+    if (signForm) signForm.dataset.f15Endpoint = "/api/f15/plaque/sign";
+    bindForm(
+      "sb-f15-sign-form",
+      function (fd) {
+        return { sign_name: fd.get("sign_name") || "", sign_emp_no: fd.get("sign_emp_no") || "" };
+      },
+      "铜牌已重新落款（姓名+工号入编年）",
+    );
+
+    const stampForm = document.getElementById("sb-f15-stamp-form");
+    if (stampForm) stampForm.dataset.f15Endpoint = "/api/f15/clearance/stamp";
+    bindForm(
+      "sb-f15-stamp-form",
+      function (fd) {
+        return { stamp_no: fd.get("stamp_no") || "", ship_code: fd.get("ship_code") || "" };
+      },
+      "清账红章已盖（红章号与发运单号同窗入编年）",
+    );
+
+    const revokeBtn = document.getElementById("sb-f15-revoke-btn");
+    if (revokeBtn && user.role === "writer") {
+      revokeBtn.addEventListener("click", async function () {
+        const sealId = parseInt(idInput.value, 10);
+        if (!Number.isFinite(sealId)) {
+          showAlert("sb-seal-alert", "请先填写封存快照ID", true);
+          return;
+        }
+        if (!window.confirm("确认按口径甲执行封存撤回？任一联锁要素缺失将整体失败且正式态零改。")) return;
+        try {
+          const res = await api("/api/f15/revoke", {
+            method: "POST",
+            body: { seal_id: sealId, reason: "卤度封存页发起撤回" },
+          });
+          showAlert("sb-seal-alert", "封存撤回已同事务原子完成：" + res.item.revoke_code, false);
+          await queryGate();
+          pageSeal();
+        } catch (err) {
+          const rejection = err.payload && err.payload.detail && err.payload.detail.rejection;
+          showAlert(
+            "sb-seal-alert",
+            err.message + (rejection ? "（已开半撤拒条 " + rejection.slip_code + "，请双席签收打印）" : ""),
+            true,
+          );
+          await queryGate();
+        }
+      });
+    }
+
+    function signSlip(desk) {
+      const signer = (document.getElementById("sb-f15-slip-signer").value || "").trim();
+      if (!f15CurrentSlipId) {
+        showAlert("sb-seal-alert", "请先在拒条列表选择一张拒条", true);
+        return;
+      }
+      if (!signer) {
+        showAlert("sb-seal-alert", "请填写签收人姓名", true);
+        return;
+      }
+      api("/api/f15/rejections/" + f15CurrentSlipId + "/sign", {
+        method: "POST",
+        body: { desk: desk, signer_name: signer },
+      })
+        .then(function () {
+          showAlert("sb-seal-alert", desk === "ship" ? "发运席签收完成" : "封存席签收完成", false);
+          document.getElementById("sb-f15-slip-signer").value = "";
+          if (f15CurrentSealId) return loadF15Slips(f15CurrentSealId);
+        })
+        .catch(function (err) { showAlert("sb-seal-alert", err.message, true); });
+    }
+    const shipSignBtn = document.getElementById("sb-f15-slip-sign-ship");
+    const sealSignBtn = document.getElementById("sb-f15-slip-sign-seal");
+    if (shipSignBtn) shipSignBtn.addEventListener("click", function () { signSlip("ship"); });
+    if (sealSignBtn) sealSignBtn.addEventListener("click", function () { signSlip("seal"); });
+
+    // 进入页面若已有活动联锁卡位，自动定位并点亮同源灯。
+    api("/api/f15/light")
+      .then(function (light) {
+        if (light && light.active_count > 0 && light.items && light.items[0]) {
+          idInput.value = light.items[0].seal_id;
+          return queryGate();
+        }
+        renderF15Light(null);
+      })
+      .catch(function () { renderF15Light(null); });
   }
 
   async function pageCrystal() {
@@ -406,6 +743,66 @@
     }
   }
 
+  let shipControlsBound = false;
+
+  async function loadShipGate(moundId) {
+    const banner = document.getElementById("sb-ship-gate");
+    const dot = document.getElementById("sb-ship-light");
+    const text = document.getElementById("sb-ship-gate-text");
+    const btn = document.getElementById("sb-ship-submit");
+    const form = document.getElementById("sb-ship-form");
+    if (!Number.isFinite(moundId)) {
+      applyLightDot(dot, "gray");
+      if (text) text.textContent = "请填写堆坨ID以查询联锁写口态";
+      return null;
+    }
+    try {
+      const res = await api("/api/f15/ship-gate/" + encodeURIComponent(moundId));
+      const gate = res.item;
+      const decision = shipGateDecision(gate);
+      if (banner) banner.className = gateBannerClass(decision);
+      applyLightDot(dot, decision.light);
+      if (text) {
+        text.textContent = !decision.gated
+          ? "该坨未挂 saltbrine-15 联锁铜牌，沿用常规发运规则"
+          : decision.writable
+            ? "联锁闭合、清账齐备：发运扣余写口开放（可扣）"
+            : "联锁写口灰态/断开，禁止扣余：" + decision.reasonCodes.join("、");
+      }
+      if (btn) btn.disabled = decision.gated ? !decision.writable : false;
+      if (form) form.classList.toggle("sb-write-locked", decision.gated && !decision.writable);
+      return decision;
+    } catch (err) {
+      applyLightDot(dot, "red");
+      if (banner) banner.className = "sb-gate sb-gate-red";
+      if (text) text.textContent = "联锁写口态查询失败，写口失败闭合：" + err.message;
+      if (btn) btn.disabled = true;
+      if (form) form.classList.add("sb-write-locked");
+      return null;
+    }
+  }
+
+  function renderShadowBoxes(rows) {
+    const tb = document.getElementById("sb-shadow-box-tbody");
+    if (!tb) return;
+    if (!rows || !rows.length) {
+      tb.innerHTML = '<tr><td colspan="6">暂无影子撤运匣</td></tr>';
+      return;
+    }
+    tb.innerHTML = rows
+      .map(function (b) {
+        return (
+          "<tr><td>" + escapeHtml(b.box_code) +
+          "</td><td>" + escapeHtml(b.seal_code || ("seal-" + b.seal_id)) +
+          "</td><td>" + escapeHtml(b.mound_code || "—") +
+          '</td><td><span class="sb-badge sb-badge-warn">影子·' + escapeHtml(b.status) +
+          "</span></td><td><b>否</b>（非正式扣余）</td>" +
+          "<td>" + escapeHtml(b.note || "") + "</td></tr>"
+        );
+      })
+      .join("");
+  }
+
   async function pageShip() {
     requireAuth();
     mountTopbar("ship");
@@ -417,27 +814,83 @@
       { key: "consignee" },
       { key: "shipped_at" },
     ]);
-    const form = document.getElementById("sb-ship-form");
+    try {
+      const boxes = await api("/api/f15/boxes");
+      renderShadowBoxes(boxes.items);
+    } catch (_e) {
+      renderShadowBoxes([]);
+    }
+
     const user = getUser();
-    if (form && user.role === "writer") {
-      form.addEventListener("submit", async function (ev) {
-        ev.preventDefault();
-        const fd = new FormData(form);
-        try {
-          await api("/api/ship/dispatch", {
-            method: "POST",
-            body: {
-              mound_id: parseInt(fd.get("mound_id"), 10),
-              ship_ton: parseFloat(fd.get("ship_ton")),
-              consignee: fd.get("consignee"),
-            },
-          });
-          showAlert("sb-ship-alert", "发运扣坨已记账", false);
-          pageShip();
-        } catch (err) {
-          showAlert("sb-ship-alert", err.message, true);
-        }
-      });
+    const form = document.getElementById("sb-ship-form");
+    const moundInput = document.getElementById("sb-ship-mound-id");
+    const refreshBtn = document.getElementById("sb-ship-gate-refresh");
+
+    // 静态控件只绑定一次：pageShip 在提交成功后会重入刷新数据，
+    // 重复绑定会导致一次提交发出多笔扣余请求。
+    if (!shipControlsBound) {
+      shipControlsBound = true;
+      if (refreshBtn) {
+        refreshBtn.addEventListener("click", function () {
+          const id = moundInput && moundInput.value ? parseInt(moundInput.value, 10) : NaN;
+          loadShipGate(id);
+        });
+      }
+      if (moundInput) {
+        moundInput.addEventListener("change", function () {
+          const id = parseInt(moundInput.value, 10);
+          if (Number.isFinite(id)) loadShipGate(id);
+        });
+      }
+      if (form && user.role === "writer") {
+        form.addEventListener("submit", async function (ev) {
+          ev.preventDefault();
+          const fd = new FormData(form);
+          const moundId = parseInt(fd.get("mound_id"), 10);
+          // 提交前再以服务端同源裁决校验一次（页面门控只是第一道）。
+          const decision = await loadShipGate(moundId);
+          if (decision && decision.gated && !decision.writable) {
+            showAlert(
+              "sb-ship-alert",
+              "联锁未放行，发运扣余写口保持灰态：" + decision.reasonCodes.join("、"),
+              true,
+            );
+            return;
+          }
+          try {
+            await api("/api/ship/dispatch", {
+              method: "POST",
+              body: {
+                mound_id: moundId,
+                ship_ton: parseFloat(fd.get("ship_ton")),
+                consignee: fd.get("consignee"),
+              },
+            });
+            showAlert("sb-ship-alert", "发运扣坨已记账", false);
+            pageShip();
+          } catch (err) {
+            showAlert("sb-ship-alert", err.message, true);
+          }
+        });
+      } else if (form) {
+        const btn = document.getElementById("sb-ship-submit");
+        if (btn) btn.disabled = true;
+      }
+    }
+
+    // 每次进入/刷新都重新拉同源灯态并定位活动卡位。
+    try {
+      const light = await api("/api/f15/light");
+      if (light && light.active_count > 0 && light.items && light.items[0] && light.items[0].mound_id) {
+        if (moundInput && !moundInput.value) moundInput.value = light.items[0].mound_id;
+        await loadShipGate(light.items[0].mound_id);
+      } else {
+        applyLightDot(document.getElementById("sb-ship-light"), "none");
+        const text = document.getElementById("sb-ship-gate-text");
+        if (text) text.textContent = "暂无 saltbrine-15 联锁卡位；常规发运写口可用";
+      }
+    } catch (_e) {
+      /* 灯面旁证失败不阻断正式发运表 */
     }
   }
 
@@ -498,5 +951,7 @@
     mountTopbar: mountTopbar,
     showAlert: showAlert,
     renderTable: renderTable,
+    shipGateDecision: shipGateDecision,
+    applyLightDot: applyLightDot,
   };
 })();
